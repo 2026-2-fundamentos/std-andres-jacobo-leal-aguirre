@@ -50,4 +50,81 @@ def pregunta_01() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         ...
     """
 
-    raise NotImplementedError
+    from pathlib import Path
+
+    activity_dir = Path(__file__).resolve().parents[1]
+    df = pd.read_csv(
+        activity_dir / "data" / "superstore_orders.csv.gz",
+        sep=";",
+        decimal=",",
+        encoding="utf-8-sig",
+    )
+    df["is_loss"] = df["Profit"] < 0
+    df["loss"] = df["Profit"].where(df["is_loss"], 0).abs()
+    measures = ["Sales", "Profit", "Order ID", "is_loss", "loss"]
+
+    def summarize(group):
+        sales = group["Sales"].sum()
+        profit = group["Profit"].sum()
+        return pd.Series(
+            {
+                "lines": len(group),
+                "orders": group["Order ID"].nunique(),
+                "sales": round(sales, 4),
+                "profit": round(profit, 4),
+                "profit_margin": round(profit / sales, 4),
+                "loss_lines": int(group["is_loss"].sum()),
+                "loss_line_rate": round(group["is_loss"].mean(), 4),
+                "lost_profit": round(group["loss"].sum(), 4),
+            }
+        )
+
+    summary = summarize(df).to_frame().T
+    summary[["lines", "orders", "loss_lines"]] = summary[
+        ["lines", "orders", "loss_lines"]
+    ].astype(int)
+
+    bands = ["0%", "1%-5%", "6%-10%", "más de 10%"]
+    discount = df["Discount"].round(4)
+    df["discount_band"] = pd.Categorical(
+        pd.Series(bands[3], index=df.index)
+        .mask(discount <= 0.10, bands[2])
+        .mask(discount <= 0.05, bands[1])
+        .mask(discount == 0, bands[0]),
+        categories=bands,
+        ordered=True,
+    )
+    discounts = (
+        df.groupby("discount_band", observed=True)[measures]
+        .apply(summarize)
+        .reset_index()[
+            [
+                "discount_band",
+                "lines",
+                "sales",
+                "profit",
+                "profit_margin",
+                "loss_line_rate",
+                "lost_profit",
+            ]
+        ]
+    )
+    discounts["lines"] = discounts["lines"].astype(int)
+
+    keys = ["Customer Segment", "Product Category"]
+    segments = df.groupby(keys)[measures].apply(summarize).reset_index()
+    segments["lines"] = segments["lines"].astype(int)
+    segments = (
+        segments[segments["lines"] >= 100]
+        .sort_values("lost_profit", ascending=False)
+        .head(5)[keys + ["lines", "sales", "profit", "profit_margin", "lost_profit"]]
+        .reset_index(drop=True)
+    )
+
+    submission_dir = activity_dir / "submission"
+    submission_dir.mkdir(exist_ok=True)
+    summary.to_csv(submission_dir / "profitability_summary.csv", index=False)
+    discounts.to_csv(submission_dir / "discount_summary.csv", index=False)
+    segments.to_csv(submission_dir / "priority_segments.csv", index=False)
+
+    return summary, discounts, segments
